@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LOFI: Quest for the SUI Trophy</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: #080f20; color: #eaf4ff; font-family: system-ui, Arial, sans-serif;
+    padding: 14px;
+  }
+  .game-wrap { width: min(100%, 920px); }
+  h1 { margin: 0 0 6px; text-align: center; font-size: clamp(20px, 4vw, 30px); letter-spacing: 1px; }
+  .sub { text-align: center; color: #9db4d5; margin: 0 0 12px; font-size: 13px; }
+  .hud {
+    display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between;
+    align-items: center; background: #111e36; border: 1px solid #284568;
+    border-radius: 12px 12px 0 0; padding: 10px 12px; font-size: 13px;
+  }
+  .hud strong { color: #8ce8ff; }
+  .bar { width: 130px; height: 9px; display: inline-block; background: #263750; border-radius: 20px; overflow: hidden; vertical-align: middle; }
+  .bar i { display: block; width: 100%; height: 100%; background: linear-gradient(90deg,#26d6a0,#8bffcf); }
+  canvas {
+    display: block; width: 100%; height: auto; background: #142b4b;
+    border-left: 1px solid #284568; border-right: 1px solid #284568;
+    touch-action: none;
+  }
+  .controls {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px;
+    background: #111e36; border: 1px solid #284568; border-radius: 0 0 12px 12px;
+    padding: 12px;
+  }
+  .group { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  button {
+    border: 1px solid #41638b; background: #1c3151; color: #f1f7ff;
+    border-radius: 9px; padding: 10px 13px; font-weight: 700; cursor: pointer;
+    min-width: 44px; touch-action: none;
+  }
+  button:active, button.active { background: #176a86; border-color: #7deaff; }
+  .move button { min-width: 52px; }
+  .hint { color: #a9bdd8; text-align: center; font-size: 12px; margin: 10px 0 0; line-height: 1.5; }
+  @media (max-width: 560px) {
+    .hud { justify-content: center; }
+    .controls { justify-content: center; }
+    .group { justify-content: center; width: 100%; }
+    button { padding: 11px 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="game-wrap">
+  <h1>LOFI: QUEST FOR THE SUI TROPHY</h1>
+  <p class="sub">Adventure foundation · Level 1: Frozen Forest</p>
+
+  <div class="hud">
+    <span>LEVEL <strong id="level">1</strong></span>
+    <span>POINTS <strong id="points">0</strong></span>
+    <span>HEALTH <span class="bar"><i id="healthBar"></i></span> <strong id="healthText">100</strong></span>
+    <span>WEAPON <strong id="weaponName">SWORD</strong></span>
+  </div>
+
+  <canvas id="game" width="900" height="500" aria-label="Lofi side-scrolling adventure game"></canvas>
+
+  <div class="controls">
+    <div class="group move">
+      <button data-hold="left">◀</button>
+      <button data-hold="right">▶</button>
+      <button data-tap="jump">JUMP</button>
+    </div>
+    <div class="group">
+      <button data-weapon="sword" class="active">⚔ Sword</button>
+      <button data-weapon="bow">➶ Bow</button>
+      <button data-weapon="gun">✦ Gun</button>
+      <button data-tap="attack">ATTACK</button>
+      <button data-tap="pause">Ⅱ Pause</button>
+      <button data-tap="restart">↻ Restart</button>
+    </div>
+  </div>
+  <p class="hint">
+    Keyboard: A/D or ←/→ to move · W/↑/Space to jump · J to attack · 1 Sword · 2 Bow · 3 Gun · P to pause.<br>
+    Defeat the rival Lofis to earn points. This is the playable foundation; boss fights, upgrades and all five levels come next.
+  </p>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const ui = {
+    points: document.getElementById('points'),
+    healthBar: document.getElementById('healthBar'),
+    healthText: document.getElementById('healthText'),
+    weapon: document.getElementById('weaponName')
+  };
+
+  const W = canvas.width, H = canvas.height, floorY = 414;
+  const keys = Object.create(null);
+  const held = { left: false, right: false };
+  let paused = false, gameOver = false, points = 0, cameraX = 0, frame = 0;
+  let attackCooldown = 0, hitFlash = 0;
+  let weapon = 'sword';
+  const worldWidth = 2600;
+
+  const player = {
+    x: 110, y: floorY - 76, w: 48, h: 76, vx: 0, vy: 0,
+    speed: 4.1, jumpPower: 12.8, grounded: true, health: 100,
+    facing: 1, invulnerable: 0
+  };
+
+  const platforms = [
+    {x:0,y:floorY,w:worldWidth,h:86},
+    {x:420,y:350,w:150,h:18},
+    {x:760,y:310,w:160,h:18},
+    {x:1160,y:350,w:180,h:18},
+    {x:1570,y:300,w:170,h:18},
+    {x:1990,y:345,w:190,h:18}
+  ];
+
+  const enemies = [
+    makeEnemy(430), makeEnemy(690), makeEnemy(980),
+    makeEnemy(1290), makeEnemy(1630), makeEnemy(1900), makeEnemy(2240)
+  ];
+  function makeEnemy(x) {
+    return {x, y: floorY - 62, w: 44, h: 62, hp: 3, alive: true,
+      dir: -1, speed: 1.15 + Math.random() * .35, hurt: 0, min: x - 90, max: x + 90};
+  }
+
+  const projectiles = [];
+  const particles = [];
+  const stars = Array.from({length:75}, () => ({
+    x: Math.random()*W, y: Math.random()*H, r: Math.random()*1.8+.4,
+    speed: Math.random()*.35+.1
+  }));
+
+  function setWeapon(next) {
+    weapon = next;
+    ui.weapon.textContent = next.toUpperCase();
+    document.querySelectorAll('[data-weapon]').forEach(b =>
+      b.classList.toggle('active', b.dataset.weapon === next));
+  }
+
+  function jump() {
+    if (player.grounded && !paused && !gameOver) {
+      player.vy = -player.jumpPower;
+      player.grounded = false;
+    }
+  }
+
+  function attack() {
+    if (paused || gameOver || attackCooldown > 0) return;
+    attackCooldown = weapon === 'gun' ? 13 : weapon === 'bow' ? 24 : 19;
+    if (weapon === 'sword') {
+      const area = {
+        x: player.facing === 1 ? player.x + player.w - 2 : player.x - 48,
+        y: player.y + 13, w: 50, h: 45
+      };
+      enemies.forEach(e => {
+        if (e.alive && overlap(area, e)) damageEnemy(e, 1);
+      });
+      for (let i=0;i<8;i++) particles.push({
+        x: area.x + Math.random()*area.w, y: area.y + Math.random()*area.h,
+        vx: player.facing*(Math.random()*3+1), vy: (Math.random()-.5)*4,
+        life: 16, color: '#a9f4ff'
+      });
+    } else {
+      const speed = weapon === 'gun' ? 10 : 7;
+      projectiles.push({
+        x: player.facing === 1 ? player.x+player.w : player.x-12,
+        y: player.y+31, vx: player.facing*speed,
+        r: weapon === 'gun' ? 5 : 6, damage: weapon === 'gun' ? 1 : 2,
+        color: weapon === 'gun' ? '#ffd36e' : '#8ce8ff',
+        kind: weapon
+      });
+    }
+  }
+
+  function damageEnemy(e, amount) {
+    if (!e.alive) return;
+    e.hp -= amount; e.hurt = 8;
+    burst(e.x+e.w/2, e.y+e.h/2, '#9defff', 7);
+    if (e.hp <= 0) {
+      e.alive = false; points += 100;
+      burst(e.x+e.w/2, e.y+e.h/2, '#ffd36e', 18);
+      updateHud();
+    }
+  }
+
+  function burst(x,y,color,count) {
+    for(let i=0;i<count;i++) particles.push({
+      x,y,vx:(Math.random()-.5)*6,vy:(Math.random()-.8)*6,
+      life:22+Math.random()*12,color
+    });
+  }
+
+  function overlap(a,b) {
+    return a.x < b.x+b.w && a.x+a.w > b.x &&
+           a.y < b.y+b.h && a.y+a.h > b.y;
+  }
+
+  function updateHud() {
+    ui.points.textContent = points;
+    ui.healthText.textContent = Math.max(0, Math.ceil(player.health));
+    ui.healthBar.style.width = Math.max(0,player.health) + '%';
+    ui.healthBar.style.background = player.health < 30 ? '#ff647c' : 'linear-gradient(90deg,#26d6a0,#8bffcf)';
+  }
+
+  function update() {
+    if (paused || gameOver) return;
+    frame++;
+    if (attackCooldown > 0) attackCooldown--;
+    if (player.invulnerable > 0) player.invulnerable--;
+    if (hitFlash > 0) hitFlash--;
+
+    const movingLeft = held.left || keys.ArrowLeft || keys.a || keys.A;
+    const movingRight = held.right || keys.ArrowRight || keys.d || keys.D;
+    player.vx = movingLeft === movingRight ? 0 : movingLeft ? -player.speed : player.speed;
+    if (player.vx) player.facing = Math.sign(player.vx);
+    player.x = Math.max(0, Math.min(worldWidth-player.w, player.x+player.vx));
+
+    player.vy += .62;
+    const oldY = player.y;
+    player.y += player.vy;
+    player.grounded = false;
+    for (const p of platforms) {
+      if (player.x+player.w > p.x && player.x < p.x+p.w &&
+          oldY+player.h <= p.y && player.y+player.h >= p.y && player.vy >= 0) {
+        player.y = p.y-player.h; player.vy = 0; player.grounded = true;
+      }
+    }
+
+    enemies.forEach(e => {
+      if (!e.alive) return;
+      if (e.hurt > 0) e.hurt--;
+      e.x += e.dir*e.speed;
+      if (e.x < e.min || e.x > e.max) e.dir *= -1;
+      if (overlap(player,e) && player.invulnerable === 0) {
+        player.health -= 9; player.invulnerable = 48; hitFlash = 10;
+        player.vx = player.x < e.x ? -5 : 5;
+        updateHud();
+        if (player.health <= 0) gameOver = true;
+      }
+    });
+
+    for (let i=projectiles.length-1;i>=0;i--) {
+      const b = projectiles[i]; b.x += b.vx;
+      let used = false;
+      for (const e of enemies) {
+        if (e.alive && b.x+b.r > e.x && b.x-b.r < e.x+e.w &&
+            b.y+b.r > e.y && b.y-b.r < e.y+e.h) {
+          damageEnemy(e,b.damage); used = true; break;
+        }
+      }
+      if (used || b.x < cameraX-80 || b.x > cameraX+W+80) projectiles.splice(i,1);
+    }
+
+    for(let i=particles.length-1;i>=0;i--) {
+      const p=particles[i]; p.x+=p.vx; p.y+=p.vy; p.vy+=.12; p.life--;
+      if(p.life<=0) particles.splice(i,1);
+    }
+    cameraX = Math.max(0, Math.min(worldWidth-W, player.x-W*.35));
+  }
+
+  function drawBackground() {
+    const gradient = ctx.createLinearGradient(0,0,0,H);
+    gradient.addColorStop(0,'#102344'); gradient.addColorStop(1,'#315d83');
+    ctx.fillStyle=gradient; ctx.fillRect(0,0,W,H);
+    stars.forEach(s => {
+      ctx.globalAlpha=.35+Math.sin(frame*.025+s.x)*.2;
+      ctx.fillStyle='#d9f5ff'; ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,Math.PI*2); ctx.fill();
+    });
+    ctx.globalAlpha=1;
+    // distant snowy peaks
+    ctx.save(); ctx.translate(-cameraX*.22,0);
+    for(let x=-100;x<worldWidth+300;x+=260) {
+      ctx.fillStyle='#23466b'; ctx.beginPath();
+      ctx.moveTo(x, floorY); ctx.lineTo(x+125,175+(x%3)*12); ctx.lineTo(x+270,floorY); ctx.fill();
+      ctx.fillStyle='#b9e9fa'; ctx.beginPath();
+      ctx.moveTo(x+125,175+(x%3)*12); ctx.lineTo(x+92,226); ctx.lineTo(x+139,211); ctx.lineTo(x+165,235); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawWorld() {
+    ctx.save(); ctx.translate(-cameraX,0);
+    platforms.forEach((p,i) => {
+      ctx.fillStyle=i===0?'#193b55':'#416d89';
+      ctx.fillRect(p.x,p.y,p.w,p.h);
+      ctx.fillStyle='#bdeeff'; ctx.fillRect(p.x,p.y,p.w,5);
+      if(i===0) {
+        ctx.fillStyle='#102a43';
+        for(let x=0;x<worldWidth;x+=55) ctx.fillRect(x,p.y+25,28,4);
+      }
+    });
+    // small ice crystals
+    for(let x=180;x<worldWidth;x+=310) {
+      ctx.fillStyle='#72cde8'; ctx.beginPath();
+      ctx.moveTo(x,floorY); ctx.lineTo(x+13,floorY-30); ctx.lineTo(x+27,floorY); ctx.fill();
+    }
+    enemies.forEach(drawEnemy);
+    drawPlayer();
+    projectiles.forEach(b => {
+      ctx.fillStyle=b.color; ctx.shadowColor=b.color; ctx.shadowBlur=12;
+      ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill(); ctx.shadowBlur=0;
+      if(b.kind==='bow') {
+        ctx.strokeStyle='#eafaff'; ctx.lineWidth=2; ctx.beginPath();
+        ctx.moveTo(b.x-8,b.y);ctx.lineTo(b.x+8,b.y);ctx.stroke();
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawPlayer() {
+    const x=player.x,y=player.y;
+    ctx.save(); ctx.translate(x+player.w/2,y+player.h/2);
+    if(player.facing<0) ctx.scale(-1,1);
+    if(player.invulnerable>0 && Math.floor(frame/4)%2===0) ctx.globalAlpha=.45;
+    // legs and boots
+    ctx.fillStyle='#172c48'; ctx.fillRect(-16,21,13,20); ctx.fillRect(4,21,13,20);
+    ctx.fillStyle='#5bc8ed'; ctx.fillRect(-19,35,18,9); ctx.fillRect(2,35,18,9);
+    // furry body
+    ctx.fillStyle='#f4fbff'; ctx.strokeStyle='#263d5c'; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.roundRect(-22,-14,44,43,13); ctx.fill(); ctx.stroke();
+    // fur tufts
+    ctx.fillStyle='#f4fbff';
+    for(let i=0;i<5;i++) {
+      ctx.beginPath(); ctx.moveTo(-17+i*8,-11); ctx.lineTo(-13+i*8,-22-(i%2)*5); ctx.lineTo(-7+i*8,-10); ctx.fill();
+    }
+    // blue face
+    ctx.fillStyle='#5ac8ee'; ctx.strokeStyle='#263d5c'; ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.ellipse(0,-20,23,22,0,0,Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#101b2d';
+    ctx.beginPath(); ctx.ellipse(-8,-23,4,6,0,0,Math.PI*2); ctx.ellipse(8,-23,4,6,0,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#17324a'; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(0,-15,7,.15,Math.PI-.15); ctx.stroke();
+    // weapon in hand
+    ctx.strokeStyle='#d8f7ff'; ctx.lineWidth=4; ctx.lineCap='round';
+    if(weapon==='sword') {
+      ctx.beginPath(); ctx.moveTo(19,3); ctx.lineTo(38,-23); ctx.stroke();
+      ctx.strokeStyle='#7ce6ff'; ctx.lineWidth=6; ctx.beginPath(); ctx.moveTo(32,-17); ctx.lineTo(42,-31); ctx.stroke();
+    } else if(weapon==='bow') {
+      ctx.strokeStyle='#d6a56d'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(30,0,17,-1.2,1.2); ctx.stroke();
+      ctx.strokeStyle='#eafaff'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(24,-16);ctx.lineTo(24,16);ctx.stroke();
+    } else {
+      ctx.fillStyle='#8ce8ff'; ctx.fillRect(19,-4,24,10);
+      ctx.fillStyle='#28415e'; ctx.fillRect(25,5,7,10);
+    }
+    ctx.restore();
+  }
+
+  function drawEnemy(e) {
+    if(!e.alive) return;
+    ctx.save(); ctx.translate(e.x+e.w/2,e.y+e.h/2);
+    if(e.dir>0) ctx.scale(-1,1);
+    ctx.fillStyle=e.hurt?'#ffffff':'#151d2c'; ctx.strokeStyle='#7c9ab8'; ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.roundRect(-20,-15,40,43,10);ctx.fill();ctx.stroke();
+    ctx.fillStyle='#202c40'; ctx.fillRect(-14,20,11,17);ctx.fillRect(5,20,11,17);
+    ctx.fillStyle='#8d4bcb'; ctx.beginPath();ctx.ellipse(0,-22,21,20,0,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle='#0a1020';ctx.stroke();
+    ctx.fillStyle='#ff526c';ctx.beginPath();ctx.arc(-7,-24,3.5,0,Math.PI*2);ctx.arc(7,-24,3.5,0,Math.PI*2);ctx.fill();
+    // health pips
+    for(let i=0;i<3;i++){ctx.fillStyle=i<e.hp?'#ff6684':'#38465a';ctx.fillRect(-16+i*11,-39,8,4);}
+    ctx.restore();
+  }
+
+  function drawOverlay() {
+    if(!paused && !gameOver) return;
+    ctx.fillStyle='rgba(4,10,22,.72)';ctx.fillRect(0,0,W,H);
+    ctx.textAlign='center';
+    ctx.fillStyle='#eaf7ff';ctx.font='bold 42px system-ui';
+    ctx.fillText(gameOver?'ADVENTURE OVER':'PAUSED',W/2,H/2-12);
+    ctx.font='18px system-ui';ctx.fillStyle='#9feaff';
+    ctx.fillText(gameOver?'Press Restart to try again':'Press P or Pause to continue',W/2,H/2+28);
+  }
+
+  function draw() {
+    drawBackground(); drawWorld(); drawOverlay();
+    // progress strip
+    ctx.fillStyle='rgba(5,13,28,.65)';ctx.fillRect(0,0,W,5);
+    ctx.fillStyle='#71e3ff';ctx.fillRect(0,0,W*(player.x/worldWidth),5);
+  }
+
+  function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+  function restart() {
+    player.x=110;player.y=floorY-player.h;player.vx=0;player.vy=0;
+    player.health=100;player.grounded=true;player.invulnerable=0;
+    points=0;cameraX=0;paused=false;gameOver=false;projectiles.length=0;particles.length=0;
+    enemies.forEach((e,i)=>{Object.assign(e,makeEnemy([430,690,980,1290,1630,1900,2240][i]));});
+    updateHud();setWeapon('sword');
+  }
+
+  window.addEventListener('keydown',e=>{
+    if(['ArrowLeft','ArrowRight','ArrowUp','Space'].includes(e.code)) e.preventDefault();
+    keys[e.key]=true;keys[e.code]=true;
+    if(!e.repeat) {
+      if(e.code==='Space'||e.key==='w'||e.key==='W'||e.key==='ArrowUp') jump();
+      if(e.key==='j'||e.key==='J') attack();
+      if(e.key==='1')setWeapon('sword');
+      if(e.key==='2')setWeapon('bow');
+      if(e.key==='3')setWeapon('gun');
+      if(e.key==='p'||e.key==='P')paused=!paused;
+    }
+  });
+  window.addEventListener('keyup',e=>{keys[e.key]=false;keys[e.code]=false;});
+
+  document.querySelectorAll('[data-hold]').forEach(btn=>{
+    const name=btn.dataset.hold;
+    const down=e=>{e.preventDefault();held[name]=true;};
+    const up=e=>{e.preventDefault();held[name]=false;};
+    btn.addEventListener('pointerdown',down);
+    btn.addEventListener('pointerup',up);
+    btn.addEventListener('pointercancel',up);
+    btn.addEventListener('pointerleave',up);
+  });
+  document.querySelectorAll('[data-tap]').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      const action=btn.dataset.tap;
+      if(action==='jump')jump();
+      if(action==='attack')attack();
+      if(action==='pause'&&!gameOver)paused=!paused;
+      if(action==='restart')restart();
+    });
+  });
+  document.querySelectorAll('[data-weapon]').forEach(btn=>{
+    btn.addEventListener('click',()=>setWeapon(btn.dataset.weapon));
+  });
+
+  updateHud(); loop();
+})();
+</script>
+</body>
+</html>
